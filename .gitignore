@@ -1,0 +1,16 @@
+# Virtual environment & Python cache
+.venv/
+__pycache__/
+*.pyc
+
+# Environment variables & secrets (NEVER commit!)
+.env
+.env.*
+
+# Logs & local data
+*.log
+redis_data/
+
+# Editor / OS junk
+.vscode/
+.DS_Store
