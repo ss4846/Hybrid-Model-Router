@@ -1,0 +1,21 @@
+import httpx
+from src.config import settings
+
+async def call_local_model(messages: list[dict], temperature: float = 0.7) -> dict:
+    payload = {
+        "model": settings.local_model,
+        "messages": messages,
+        "temperature": temperature,
+        "stream": False
+    }
+
+    async with httpx.AsyncClient(timeout=60.0) as client:
+        try:
+            resp = await client.post(f"{settings.ollama_base_url}/v1/chat/completions", json=payload)
+        except httpx.RequestError as exc:
+            raise RuntimeError(f"Ollama connection failed: {exc}") from exc
+        
+        if resp.status_code != 200:
+            raise RuntimeError(f"Ollama error {resp.status_code}: {resp.text}")
+        
+        return resp.json()
