@@ -1,0 +1,15 @@
+local:
+  - "Define what an HTTP status code is in one sentence."
+  - "Summarize this short paragraph in two bullet points."
+  - "Convert this sentence to polite professional English."
+  - "What is the difference between a list and a tuple in Python?"
+  - "Extract the names and dates from this brief message."
+  - "Give me a quick regex to match a 5-digit zip code."
+
+cloud:
+  - "Design a multi-region, fault-tolerant payment processing architecture and analyze consistency tradeoffs."
+  - "Debug this subtle race condition across concurrent asyncio tasks sharing a database connection pool."
+  - "Prove whether this recurrence relation converges and derive its tight asymptotic time complexity."
+  - "Compare event sourcing vs CQRS for an audit-heavy financial ledger with concrete failure modes."
+  - "Refactor this coupled monolith module into cleanly tested domain services with zero downtime."
+  - "Analyze the security implications of JWT refresh-token rotation across browser and mobile clients."

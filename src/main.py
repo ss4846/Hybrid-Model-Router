@@ -1,14 +1,15 @@
 import time
 from contextlib import asynccontextmanager
-from redis.exceptions import RedisError
 
 import httpx
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
+from redis.exceptions import RedisError
 
 from src.config import settings
 from src.providers.cloud_client import call_cloud_model
 from src.providers.local_ollama import call_local_model
+from src.router.classifier import centroid_router
 from src.router.embeddings import get_embedding
 from src.router.guards import run_guards
 from src.router.semantic_cache import (
@@ -21,7 +22,17 @@ from src.router.semantic_cache import (
 #app lifespan (startup and shutdown hooks)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    await ensure_index_exists()
+    #startup initialization (fail-open so the api still boots when a service is down)
+    try:
+        await ensure_index_exists()
+    except RedisError as exc:
+        print(f"[warn]Redis is down: {exc}")
+
+    try:
+        await centroid_router.initialize()
+    except RuntimeError as exc:
+        print(f"[warn]CentroidRouter initialization unsuccessful: {exc}")
+
     yield 
     await redis_client.aclose()
 
@@ -70,27 +81,28 @@ async def chat_completions(request: ChatCompletionRequest):
 
     guard_result = run_guards(formatted_messages)
 
-    #only cache when no guard fired(no pii/oversized), called used router/auto and it's a single turn prompt
-    cache_eligible = (
-        guard_result.force_tier is None
-        and request.model == "router/auto"
-        and len(formatted_messages) == 1
-    )
+    #split embedding eligibility from cache eligibility:
+    #multi-turn auto chats still benifit from complexity routing and
+    #only single-turn auto chats are safe to read/write in shared semantic cache
+    needs_embedding = guard_result.force_tier is None and request.model == "router/auto"
+    cache_eligible = needs_embedding and len(formatted_messages) == 1
 
     prompt_text = formatted_messages[-1]["content"]
     prompt_embedding: list[float] | None = None
+    cached = None
 
-    if cache_eligible:
+    if needs_embedding:
         try:
             prompt_embedding = await get_embedding(prompt_text)
         except RuntimeError as exc:
             print(f"[warn] Embedding skipped: {exc}")
-
-        if prompt_embedding is not None:
-            try:
-                cached = await lookup_cached_response(prompt_embedding)
-            except RedisError as exc:
-                print(f"[warn] Cache lookup skipped: {exc}")
+    
+    #semantic cache lookup
+    if cache_eligible and prompt_embedding is not None:
+        try:
+            cached = await lookup_cached_response(prompt_embedding)
+        except RedisError as exc:
+            print(f"[warn] Cache lookup skipped: {exc}")
 
         if cached is not None:                       #cache hit
             cached_response, similarity = cached
@@ -120,6 +132,15 @@ async def chat_completions(request: ChatCompletionRequest):
         target_tier = "cloud"
         model_used = settings.cloud_model
         route_reasons = ["caller_override: cloud"]       
+    
+    elif prompt_embedding is not None:
+        try:
+            classification = centroid_router.classify(prompt_embedding)
+            target_tier = classification.tier
+            model_used = settings.cloud_model if target_tier == "cloud" else settings.local_model
+            route_reasons = [classification.reason]
+        except RuntimeError as exc:
+            print(f"[warn] Error occured: {exc}")
     
     else:
         target_tier = "local"
