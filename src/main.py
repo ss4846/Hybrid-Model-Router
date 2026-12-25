@@ -12,6 +12,7 @@ from src.providers.local_ollama import call_local_model
 from src.router.classifier import centroid_router
 from src.router.embeddings import get_embedding
 from src.router.guards import run_guards
+from src.router.telemetry import calculate_costs, log_request, summarize_metrics
 from src.router.semantic_cache import (
     ensure_index_exists,
     lookup_cached_response,
@@ -71,6 +72,9 @@ async def health_check():
             "ollama": "unreachable"
         }
 
+@app.get("/metrics")
+async def metrics():
+    return summarize_metrics()
 
 @app.post("/v1/chat/completions")
 async def chat_completions(request: ChatCompletionRequest):
@@ -107,14 +111,20 @@ async def chat_completions(request: ChatCompletionRequest):
         if cached is not None:                       #cache hit
             cached_response, similarity = cached
             latency_ms = round((time.perf_counter() - start_time)*1000, 2)
-            cached_response['router_metadata'] = {
+            cached_model = cached_response.get("model", "unknown")
+            costs = calculate_costs("cache", cached_model, cached_response.get("usage") or {}, settings.cloud_model)
+            metadata = {
                 "tier_used": "cache",
-                "model_used": cached_response.get("model", "unknown"),
+                "model_used": cached_model,
                 "cache_hit": True,
+                "fallback_used": False,
                 "similarity": similarity,
                 "route_reasons": ["semantic_cache_hit"],
-                "latency_ms": latency_ms
+                "latency_ms": latency_ms,
+                **costs
             }
+            cached_response['router_metadata'] = metadata
+            log_request(metadata)
             return cached_response
         
 
@@ -148,14 +158,35 @@ async def chat_completions(request: ChatCompletionRequest):
         route_reasons = ["default_local"]
 
     #dispatch to selected provider
+    fallback_used = False
     try:
         if target_tier == "local":
             response_data = await call_local_model(formatted_messages, request.temperature)
         else:
             response_data = await call_cloud_model(formatted_messages)
             
-    except RuntimeError as exc:
-        raise HTTPException(status_code=502, detail=str(exc))
+    except RuntimeError as primary_exc:
+        if guard_result.force_tier is not None:
+            raise HTTPException(status_code=502, detail=str(primary_exc))
+        
+        fallback_tier = "local" if target_tier == "cloud" else "cloud"
+        fallback_used = True
+        route_reasons = [*route_reasons, f"fallback_from_{target_tier}"]
+        print(f"[warn] {target_tier} failed {primary_exc}; failing over to {fallback_tier}")
+
+        try:
+            if fallback_tier == "cloud":
+                response_data = await call_cloud_model(formatted_messages)
+                model_used = settings.cloud_model
+            else:
+                response_data = await call_local_model(formatted_messages, temperature=request.temperature)
+                model_used = settings.local_model
+            target_tier = fallback_tier
+        except RuntimeError as fallback_exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"Primary ({target_tier}) and fallback ({fallback_tier}) failed: {fallback_exc}"
+            )
 
     if cache_eligible and prompt_embedding is not None:
         try:
@@ -164,13 +195,18 @@ async def chat_completions(request: ChatCompletionRequest):
             print(f"[warn] cache store failed: {exc}")
     
     latency_ms = round((time.perf_counter() - start_time) * 1000, 2)
+    costs = calculate_costs(target_tier, model_used, response_data.get("usage") or {}, settings.cloud_model)
 
-    response_data["router_metadata"] = {
+    metadata = {
         "tier_used": target_tier,
         "model_used": model_used,
         "cache_hit": False,
+        "fallback_used": fallback_used,
         "route_reasons": route_reasons,
-        "latency_ms": latency_ms
+        "latency_ms": latency_ms,
+        **costs,
     }
+
+    response_data["router_metadata"] = metadata
 
     return response_data

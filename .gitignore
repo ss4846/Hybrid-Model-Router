@@ -10,7 +10,9 @@ __pycache__/
 # Logs & local data
 *.log
 redis_data/
+logs/
 
 # Editor / OS junk
 .vscode/
 .DS_Store
+
