@@ -208,5 +208,6 @@ async def chat_completions(request: ChatCompletionRequest):
     }
 
     response_data["router_metadata"] = metadata
+    log_request(metadata)
 
     return response_data
